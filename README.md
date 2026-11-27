@@ -26,7 +26,21 @@ cd agy-peek
 chmod +x install.sh
 ./install.sh
 ```
-This links `~/.local/bin/agy-peek` & `agy-peek-settings`, registers KDE global shortcuts (`Alt+P`, `Alt+Shift+P`, `Alt+Shift+O`), and installs `SKILL.md` to `~/.gemini/config/skills/desktop-peek/SKILL.md`.
+This links `~/.local/bin/agy-peek`, `agy-peek-settings`, and `agy-peek-mcp`, registers KDE global shortcuts (`Alt+P`, `Alt+Shift+P`, `Alt+Shift+O`), and installs `SKILL.md`.
+
+### MCP Server Setup (Recommended — 1-turn, zero file-permission prompts)
+Add `agy-peek-mcp` to your MCP client config (Antigravity `~/.gemini/config/mcp_config.json`, Claude Desktop, Cursor, etc.):
+```json
+{
+  "mcpServers": {
+    "agy-peek": {
+      "command": "/home/YOUR_USER/.local/bin/agy-peek-mcp",
+      "args": []
+    }
+  }
+}
+```
+Exposes a single tool `peek_screen` that returns the RAM image (or 3×3 chronological frame grid for clips) directly as MCP `ImageContent` and immediately burns it from RAM.
 
 ---
 

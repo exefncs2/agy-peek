@@ -9,9 +9,10 @@ SKILL_DIR="$HOME/.gemini/config/skills/desktop-peek"
 
 mkdir -p "$BIN_DIR" "$APP_DIR" "$KGA_DIR" "$SKILL_DIR"
 
-chmod +x "$REPO_DIR/agy-peek" "$REPO_DIR/agy-peek-settings" "$REPO_DIR/viewfinder.py"
+chmod +x "$REPO_DIR/agy-peek" "$REPO_DIR/agy-peek-settings" "$REPO_DIR/agy-peek-mcp" "$REPO_DIR/viewfinder.py"
 ln -sf "$REPO_DIR/agy-peek" "$BIN_DIR/agy-peek"
 ln -sf "$REPO_DIR/agy-peek-settings" "$BIN_DIR/agy-peek-settings"
+ln -sf "$REPO_DIR/agy-peek-mcp" "$BIN_DIR/agy-peek-mcp"
 
 cat > "$APP_DIR/agy-peek-shot.desktop" <<EOF
 [Desktop Entry]
