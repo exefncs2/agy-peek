@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""GTK4 Settings UI for agy-peek."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from config import DEFAULT_STORAGE_DIR, burn_storage, get_storage_status, load_config, save_config  # noqa: E402
+
+MODES = [
+    ("viewfinder", "即時取景框（跟滑鼠：點一下拍照／按住錄影／滾輪調大小）"),
+    ("region_release", "自由拉框（左鍵放開立刻拍）"),
+    ("region_confirm", "自由拉框（拉完可微調四邊再按 Enter）"),
+    ("fixed_center", "固定大小框（螢幕中央，0 點擊即拍）"),
+    ("fixed_rect", "自訂固定區域（指定 X/Y/寬/高，0 點擊即拍）"),
+    ("current_screen", "目前整個螢幕（0 點擊即拍）"),
+    ("window_under_cursor", "滑鼠游標下的視窗（0 點擊即拍）"),
+]
+
+RETENTIONS = [
+    ("burn_after_read", "閱後即焚（AI 讀完立刻刪除，預設）"),
+    ("ttl", "暫留 N 分鐘後自動清空（方便追問放大）"),
+    ("keep", "永久保留（當一般獨立截圖／錄影工具單用）"),
+]
+
+
+class PeekSettingsWindow(Gtk.ApplicationWindow):
+    def __init__(self, app: Gtk.Application):
+        super().__init__(application=app, title="Antigravity 桌面檢視設定器 (agy-peek)")
+        self.set_default_size(520, 620)
+        self.cfg = load_config()
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        outer.set_margin_top(16)
+        outer.set_margin_bottom(16)
+        outer.set_margin_start(18)
+        outer.set_margin_end(18)
+        self.set_child(outer)
+
+        # --- Storage status banner ---
+        status_frame = Gtk.Frame(label=" 暫存狀態 ")
+        status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        status_box.set_margin_top(8)
+        status_box.set_margin_bottom(8)
+        status_box.set_margin_start(10)
+        status_box.set_margin_end(10)
+        self.status_label = Gtk.Label(xalign=0)
+        self.status_label.set_hexpand(True)
+        btn_burn = Gtk.Button(label="立即清空")
+        btn_burn.connect("clicked", self.on_burn)
+        status_box.append(self.status_label)
+        status_box.append(btn_burn)
+        status_frame.set_child(status_box)
+        outer.append(status_frame)
+
+        # --- Storage location ---
+        loc_frame = Gtk.Frame(label=" 儲存位置（預設純記憶體，也可改存硬碟單用） ")
+        loc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        loc_box.set_margin_top(8)
+        loc_box.set_margin_bottom(8)
+        loc_box.set_margin_start(10)
+        loc_box.set_margin_end(10)
+        self.entry_dir = Gtk.Entry()
+        self.entry_dir.set_text(str(self.cfg.get("storage_dir", DEFAULT_STORAGE_DIR)))
+        self.entry_dir.set_hexpand(True)
+        btn_ram = Gtk.Button(label="純記憶體")
+        btn_ram.connect("clicked", self.on_set_ram)
+        btn_pic = Gtk.Button(label="圖片資料夾")
+        btn_pic.connect("clicked", self.on_set_pictures)
+        loc_box.append(self.entry_dir)
+        loc_box.append(btn_ram)
+        loc_box.append(btn_pic)
+        loc_frame.set_child(loc_box)
+        outer.append(loc_frame)
+
+        # --- Capture mode & box geometry ---
+        cap_frame = Gtk.Frame(label=" 擷取模式與框大小 ")
+        cap_grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        cap_grid.set_margin_top(10)
+        cap_grid.set_margin_bottom(10)
+        cap_grid.set_margin_start(12)
+        cap_grid.set_margin_end(12)
+
+        cap_grid.attach(Gtk.Label(label="拍照模式 (Alt+P)", xalign=0), 0, 0, 1, 1)
+        self.mode_dd = Gtk.DropDown.new_from_strings([label for _, label in MODES])
+        mode_idx = next((i for i, (k, _) in enumerate(MODES) if k == self.cfg["mode"]), 0)
+        self.mode_dd.set_selected(mode_idx)
+        self.mode_dd.set_hexpand(True)
+        self.mode_dd.connect("notify::selected", self.on_mode_changed)
+        cap_grid.attach(self.mode_dd, 1, 0, 3, 1)
+
+        cap_grid.attach(Gtk.Label(label="固定框寬度 (W)", xalign=0), 0, 1, 1, 1)
+        self.spin_w = Gtk.SpinButton.new_with_range(64, 7680, 16)
+        self.spin_w.set_value(int(self.cfg["box_width"]))
+        cap_grid.attach(self.spin_w, 1, 1, 1, 1)
+
+        cap_grid.attach(Gtk.Label(label="固定框高度 (H)", xalign=0), 2, 1, 1, 1)
+        self.spin_h = Gtk.SpinButton.new_with_range(64, 4320, 16)
+        self.spin_h.set_value(int(self.cfg["box_height"]))
+        cap_grid.attach(self.spin_h, 3, 1, 1, 1)
+
+        # Quick size presets
+        preset_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for pw, ph in [(640, 360), (960, 540), (1280, 720), (1600, 900)]:
+            b = Gtk.Button(label=f"{pw}×{ph}")
+            b.connect("clicked", self.on_preset_size, pw, ph)
+            preset_box.append(b)
+        cap_grid.attach(Gtk.Label(label="常用框大小", xalign=0), 0, 2, 1, 1)
+        cap_grid.attach(preset_box, 1, 2, 3, 1)
+
+        cap_grid.attach(Gtk.Label(label="自訂起點 X", xalign=0), 0, 3, 1, 1)
+        self.spin_x = Gtk.SpinButton.new_with_range(0, 7680, 10)
+        self.spin_x.set_value(int(self.cfg["custom_x"]))
+        cap_grid.attach(self.spin_x, 1, 3, 1, 1)
+
+        cap_grid.attach(Gtk.Label(label="自訂起點 Y", xalign=0), 2, 3, 1, 1)
+        self.spin_y = Gtk.SpinButton.new_with_range(0, 4320, 10)
+        self.spin_y.set_value(int(self.cfg["custom_y"]))
+        cap_grid.attach(self.spin_y, 3, 3, 1, 1)
+
+        self.chk_notify = Gtk.CheckButton(label="拍完顯示桌面輕提示通知")
+        self.chk_notify.set_active(bool(self.cfg.get("show_notify", True)))
+        cap_grid.attach(self.chk_notify, 0, 4, 2, 1)
+
+        self.chk_pointer = Gtk.CheckButton(label="畫面包含滑鼠游標")
+        self.chk_pointer.set_active(bool(self.cfg.get("include_pointer", True)))
+        cap_grid.attach(self.chk_pointer, 2, 4, 2, 1)
+
+        cap_frame.set_child(cap_grid)
+        outer.append(cap_frame)
+
+        # --- Retention & Video ---
+        ret_frame = Gtk.Frame(label=" 閱後即焚與動態短片設定 ")
+        ret_grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        ret_grid.set_margin_top(10)
+        ret_grid.set_margin_bottom(10)
+        ret_grid.set_margin_start(12)
+        ret_grid.set_margin_end(12)
+
+        ret_grid.attach(Gtk.Label(label="保留策略", xalign=0), 0, 0, 1, 1)
+        self.ret_dd = Gtk.DropDown.new_from_strings([label for _, label in RETENTIONS])
+        ret_idx = next((i for i, (k, _) in enumerate(RETENTIONS) if k == self.cfg["retention"]), 0)
+        self.ret_dd.set_selected(ret_idx)
+        self.ret_dd.set_hexpand(True)
+        self.ret_dd.connect("notify::selected", self.on_ret_changed)
+        ret_grid.attach(self.ret_dd, 1, 0, 3, 1)
+
+        ret_grid.attach(Gtk.Label(label="暫留上限 (分鐘)", xalign=0), 0, 1, 1, 1)
+        self.spin_ttl = Gtk.SpinButton.new_with_range(1, 30, 1)
+        self.spin_ttl.set_value(int(self.cfg.get("ttl_minutes", 5)))
+        ret_grid.attach(self.spin_ttl, 1, 1, 1, 1)
+
+        ret_grid.attach(Gtk.Label(label="短片幀率 (FPS)", xalign=0), 0, 2, 1, 1)
+        self.spin_fps = Gtk.SpinButton.new_with_range(4, 30, 1)
+        self.spin_fps.set_value(int(self.cfg.get("record_fps", 12)))
+        ret_grid.attach(self.spin_fps, 1, 2, 1, 1)
+
+        ret_grid.attach(Gtk.Label(label="短片最大寬度", xalign=0), 2, 2, 1, 1)
+        self.spin_rw = Gtk.SpinButton.new_with_range(480, 1920, 80)
+        self.spin_rw.set_value(int(self.cfg.get("record_max_width", 1280)))
+        ret_grid.attach(self.spin_rw, 3, 2, 1, 1)
+
+        ret_frame.set_child(ret_grid)
+        outer.append(ret_frame)
+
+        # --- Shortcuts hint ---
+        hint = Gtk.Label(
+            label="快捷鍵：Alt+P 拍靜態畫面 ｜ Alt+Shift+P 錄動態短片 ｜ Alt+Shift+O 開啟本設定器",
+            xalign=0,
+        )
+        hint.add_css_class("dim-label")
+        outer.append(hint)
+
+        # --- Action buttons ---
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_box.set_halign(Gtk.Align.END)
+
+        btn_test_shot = Gtk.Button(label="測試拍一張")
+        btn_test_shot.connect("clicked", self.on_test_shot)
+        btn_test_rec = Gtk.Button(label="測試錄短片")
+        btn_test_rec.connect("clicked", self.on_test_rec)
+        btn_save = Gtk.Button(label="儲存設定")
+        btn_save.add_css_class("suggested-action")
+        btn_save.connect("clicked", self.on_save)
+
+        btn_box.append(btn_test_shot)
+        btn_box.append(btn_test_rec)
+        btn_box.append(btn_save)
+        outer.append(btn_box)
+
+        self.save_msg = Gtk.Label(xalign=1)
+        outer.append(self.save_msg)
+
+        self.update_widget_sensitivity()
+        self.refresh_status()
+        GLib.timeout_add_seconds(2, self.refresh_status)
+
+    def collect_config(self) -> dict:
+        return {
+            "storage_dir": self.entry_dir.get_text().strip() or DEFAULT_STORAGE_DIR,
+            "mode": MODES[self.mode_dd.get_selected()][0],
+            "box_width": int(self.spin_w.get_value()),
+            "box_height": int(self.spin_h.get_value()),
+            "custom_x": int(self.spin_x.get_value()),
+            "custom_y": int(self.spin_y.get_value()),
+            "retention": RETENTIONS[self.ret_dd.get_selected()][0],
+            "ttl_minutes": int(self.spin_ttl.get_value()),
+            "record_fps": int(self.spin_fps.get_value()),
+            "record_max_width": int(self.spin_rw.get_value()),
+            "show_notify": self.chk_notify.get_active(),
+            "include_pointer": self.chk_pointer.get_active(),
+        }
+
+    def on_set_ram(self, _btn) -> None:
+        self.entry_dir.set_text(DEFAULT_STORAGE_DIR)
+        self.ret_dd.set_selected(0)  # burn_after_read
+
+    def on_set_pictures(self, _btn) -> None:
+        self.entry_dir.set_text("~/Pictures/agy-peek")
+        self.ret_dd.set_selected(2)  # keep
+
+    def update_widget_sensitivity(self) -> None:
+        mode = MODES[self.mode_dd.get_selected()][0]
+        has_box = mode in ("viewfinder", "fixed_center", "fixed_rect")
+        self.spin_w.set_sensitive(has_box)
+        self.spin_h.set_sensitive(has_box)
+        self.spin_x.set_sensitive(mode == "fixed_rect")
+        self.spin_y.set_sensitive(mode == "fixed_rect")
+
+        ret = RETENTIONS[self.ret_dd.get_selected()][0]
+        self.spin_ttl.set_sensitive(ret == "ttl")
+
+    def on_mode_changed(self, *_args) -> None:
+        self.update_widget_sensitivity()
+
+    def on_ret_changed(self, *_args) -> None:
+        self.update_widget_sensitivity()
+
+    def on_preset_size(self, _btn, w: int, h: int) -> None:
+        self.spin_w.set_value(w)
+        self.spin_h.set_value(h)
+
+    def on_save(self, _btn) -> None:
+        save_config(self.collect_config())
+        self.save_msg.set_text("設定已儲存。")
+        self.refresh_status()
+
+    def on_burn(self, _btn) -> None:
+        burn_storage()
+        self.save_msg.set_text("已清空暫存。")
+        self.refresh_status()
+
+    def on_test_shot(self, _btn) -> None:
+        save_config(self.collect_config())
+        subprocess.Popen([str(SCRIPT_DIR / "agy-peek"), "shot"])
+        self.save_msg.set_text("已觸發截圖...")
+
+    def on_test_rec(self, _btn) -> None:
+        save_config(self.collect_config())
+        subprocess.Popen([str(SCRIPT_DIR / "agy-peek"), "record"])
+        self.save_msg.set_text("已觸發短片錄製...")
+
+    def refresh_status(self) -> bool:
+        st = get_storage_status()
+        loc = st.get("storage_dir", DEFAULT_STORAGE_DIR)
+        where = "記憶體" if loc.startswith("/dev/shm/") else loc
+        if not st.get("has_capture"):
+            self.status_label.set_text(f"目前清空（{where}）")
+        else:
+            kind = "圖片" if st.get("kind") == "image" else "短片"
+            kb = st.get("size_bytes", 0) / 1024
+            age = int(st.get("age_seconds", 0))
+            w, h = st.get("width", 0), st.get("height", 0)
+            self.status_label.set_text(f"已存 {kind} ({w}×{h}, {kb:.0f} KB, {age} 秒前) · {where}")
+        return True
+
+
+class PeekSettingsApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.antigravity.agy_peek_settings")
+
+    def do_activate(self):
+        win = PeekSettingsWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    app = PeekSettingsApp()
+    raise SystemExit(app.run(sys.argv))

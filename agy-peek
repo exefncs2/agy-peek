@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""agy-peek: RAM-only desktop peek & short-clip capture tool for Antigravity on KDE Wayland."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from PIL import Image
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from config import (  # noqa: E402
+    burn_storage,
+    ensure_storage_dir,
+    get_meta_file,
+    get_storage_dir,
+    get_storage_status,
+    load_config,
+)
+
+
+def notify(title: str, body: str, cfg: dict) -> None:
+    if not cfg.get("show_notify", True):
+        return
+    try:
+        subprocess.Popen(
+            [
+                "notify-send",
+                "-a",
+                "Antigravity Peek",
+                "-t",
+                "2200",
+                title,
+                body,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        pass
+
+
+def write_meta(cfg: dict, kind: str, path: Path, mode: str, width: int = 0, height: int = 0, duration: float = 0.0) -> dict:
+    meta = {
+        "kind": kind,  # image | video
+        "path": str(path),
+        "mode": mode,
+        "width": width,
+        "height": height,
+        "duration": round(duration, 2),
+        "timestamp": time.time(),
+    }
+    with get_meta_file(cfg).open("w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    return meta
+
+
+def cmd_shot(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    mode = args.mode or cfg.get("mode", "viewfinder")
+    if mode == "viewfinder" and not args.delay:
+        vf_script = SCRIPT_DIR / "viewfinder.py"
+        os.execv(sys.executable, [sys.executable, str(vf_script)])
+        return 0
+    delay_ms = int(args.delay * 1000) if args.delay else 0
+
+    burn_storage(cfg)
+    storage_dir = ensure_storage_dir(cfg)
+    if cfg.get("retention") == "keep":
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out_path = storage_dir / f"peek-{stamp}.png"
+    else:
+        out_path = storage_dir / "latest.png"
+    raw_path = storage_dir / "_raw.png"
+
+    base_cmd = ["spectacle", "-b", "-n"]
+    if cfg.get("include_pointer", True):
+        base_cmd.append("-p")
+    if delay_ms > 0:
+        base_cmd.extend(["-d", str(delay_ms)])
+
+    if mode == "region_release":
+        cmd = base_cmd + ["-r", "-k", "-o", str(out_path)]
+    elif mode == "region_confirm":
+        cmd = base_cmd + ["-r", "-o", str(out_path)]
+    elif mode == "current_screen":
+        cmd = base_cmd + ["-m", "-o", str(out_path)]
+    elif mode == "fullscreen":
+        cmd = base_cmd + ["-f", "-o", str(out_path)]
+    elif mode == "window_under_cursor":
+        cmd = base_cmd + ["-u", "-o", str(out_path)]
+    elif mode in ("fixed_center", "fixed_rect"):
+        cmd = base_cmd + ["-m", "-o", str(raw_path)]
+    else:
+        cmd = base_cmd + ["-r", "-k", "-o", str(out_path)]
+
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+    target_check = raw_path if mode in ("fixed_center", "fixed_rect") else out_path
+    if res.returncode != 0 or not target_check.exists():
+        burn_storage(cfg)
+        return 1
+
+    if mode in ("fixed_center", "fixed_rect"):
+        with Image.open(raw_path) as im:
+            sw, sh = im.size
+            bw = max(64, min(int(cfg.get("box_width", 960)), sw))
+            bh = max(64, min(int(cfg.get("box_height", 540)), sh))
+            if mode == "fixed_center":
+                x = (sw - bw) // 2
+                y = (sh - bh) // 2
+            else:
+                x = max(0, min(int(cfg.get("custom_x", 0)), sw - bw))
+                y = max(0, min(int(cfg.get("custom_y", 0)), sh - bh))
+            cropped = im.crop((x, y, x + bw, y + bh))
+            cropped.save(out_path, format="PNG", optimize=True)
+        raw_path.unlink(missing_ok=True)
+
+    with Image.open(out_path) as im:
+        w, h = im.size
+
+    meta = write_meta(cfg, "image", out_path, mode, width=w, height=h)
+    where = "記憶體" if str(storage_dir).startswith("/dev/shm/") else str(storage_dir)
+    notify(f"已擷取 ({where})", f"{w}×{h}｜直接在 Antigravity 發問即可檢視", cfg)
+    print(json.dumps(meta, ensure_ascii=False))
+    return 0
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    rec_mode = args.record_mode or "r"  # r (region) | s (screen) | w (window)
+
+    burn_storage(cfg)
+    storage_dir = ensure_storage_dir(cfg)
+    raw_dir = storage_dir / "_rec"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    raw_target = raw_dir / "capture.mp4"
+    if cfg.get("retention") == "keep":
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out_path = storage_dir / f"peek-{stamp}.mp4"
+    else:
+        out_path = storage_dir / "latest.mp4"
+
+    cmd = ["spectacle", "-b", "-n", "-R", rec_mode, "-o", str(raw_target)]
+    if cfg.get("include_pointer", True):
+        cmd.append("-p")
+
+    t0 = time.time()
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elapsed = time.time() - t0
+
+    candidates = [p for p in raw_dir.iterdir() if p.is_file() and p.stat().st_size > 0]
+    if not candidates:
+        burn_storage(cfg)
+        return 1
+
+    src_video = max(candidates, key=lambda p: p.stat().st_mtime)
+    fps = int(cfg.get("record_fps", 12))
+    max_w = int(cfg.get("record_max_width", 1280))
+
+    ff_cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(src_video),
+        "-vf",
+        f"fps={fps},scale='min({max_w},iw)':-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "28",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+        str(out_path),
+    ]
+    ff = subprocess.run(ff_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    for p in raw_dir.iterdir():
+        p.unlink(missing_ok=True)
+    raw_dir.rmdir()
+
+    if ff.returncode != 0 or not out_path.exists():
+        burn_storage(cfg)
+        return 1
+
+    w, h, dur = 0, 0, elapsed
+    try:
+        probe = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,duration",
+                "-of",
+                "json",
+                str(out_path),
+            ],
+            text=True,
+        )
+        info = json.loads(probe)["streams"][0]
+        w = int(info.get("width", 0))
+        h = int(info.get("height", 0))
+        if info.get("duration"):
+            dur = float(info["duration"])
+    except Exception:
+        pass
+
+    meta = write_meta(cfg, "video", out_path, f"record_{rec_mode}", width=w, height=h, duration=dur)
+    where = "記憶體" if str(storage_dir).startswith("/dev/shm/") else str(storage_dir)
+    notify(f"短片已錄妥 ({where})", f"{w}×{h} ({dur:.1f}s)｜直接在 Antigravity 發問即可檢視", cfg)
+    print(json.dumps(meta, ensure_ascii=False))
+    return 0
+
+
+def cmd_status(_args: argparse.Namespace) -> int:
+    print(json.dumps(get_storage_status(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_burn(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    burn_storage(cfg)
+    print(json.dumps({"burned": True, "storage_dir": str(get_storage_dir(cfg))}, ensure_ascii=False))
+    return 0
+
+
+def cmd_crop(args: argparse.Namespace) -> int:
+    st = get_storage_status()
+    if not st.get("has_capture") or st.get("kind") != "image":
+        print(json.dumps({"error": "No image in storage"}, ensure_ascii=False))
+        return 1
+    src = Path(st["path"])
+    out = get_storage_dir() / "crop.png"
+    with Image.open(src) as im:
+        sw, sh = im.size
+        x = max(0, min(args.x, sw - 1))
+        y = max(0, min(args.y, sh - 1))
+        x2 = max(x + 1, min(x + args.w, sw))
+        y2 = max(y + 1, min(y + args.h, sh))
+        im.crop((x, y, x2, y2)).save(out, format="PNG")
+    print(json.dumps({"path": str(out), "width": x2 - x, "height": y2 - y}, ensure_ascii=False))
+    return 0
+
+
+def cmd_frames(args: argparse.Namespace) -> int:
+    st = get_storage_status()
+    if not st.get("has_capture") or st.get("kind") != "video":
+        print(json.dumps({"error": "No video in storage"}, ensure_ascii=False))
+        return 1
+    src = Path(st["path"])
+    out = get_storage_dir() / "contact_sheet.jpg"
+    fps = args.fps
+    cols = args.cols
+    rows = args.rows
+    ff_cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(src),
+        "-vf",
+        f"fps={fps},scale=480:-1,tile={cols}x{rows}",
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        str(out),
+    ]
+    res = subprocess.run(ff_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if res.returncode != 0 or not out.exists():
+        print(json.dumps({"error": res.stderr[-400:]}, ensure_ascii=False))
+        return 1
+    print(json.dumps({"path": str(out)}, ensure_ascii=False))
+    return 0
+
+
+def cmd_settings(_args: argparse.Namespace) -> int:
+    settings_script = SCRIPT_DIR / "agy-peek-settings"
+    os.execv(sys.executable, [sys.executable, str(settings_script)])
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Antigravity RAM-only desktop peek tool")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_shot = sub.add_parser("shot", help="Capture static screenshot (or launch viewfinder)")
+    p_shot.add_argument("--mode", choices=["viewfinder", "region_release", "region_confirm", "fixed_center", "fixed_rect", "current_screen", "fullscreen", "window_under_cursor"])
+    p_shot.add_argument("--delay", type=float, default=0.0, help="Delay seconds before capture")
+    p_shot.set_defaults(func=cmd_shot)
+
+    p_rec = sub.add_parser("record", help="Record short video clip into RAM")
+    p_rec.add_argument("--record-mode", choices=["r", "s", "w"], default="r", help="r=region, s=screen, w=window")
+    p_rec.set_defaults(func=cmd_record)
+
+    p_status = sub.add_parser("status", help="Show current RAM capture status")
+    p_status.set_defaults(func=cmd_status)
+
+    p_burn = sub.add_parser("burn", help="Immediately clear RAM capture")
+    p_burn.set_defaults(func=cmd_burn)
+
+    p_crop = sub.add_parser("crop", help="Crop region from current RAM image")
+    p_crop.add_argument("x", type=int)
+    p_crop.add_argument("y", type=int)
+    p_crop.add_argument("w", type=int)
+    p_crop.add_argument("h", type=int)
+    p_crop.set_defaults(func=cmd_crop)
+
+    p_frames = sub.add_parser("frames", help="Extract contact sheet grid from current RAM video")
+    p_frames.add_argument("--fps", type=float, default=3.0)
+    p_frames.add_argument("--cols", type=int, default=3)
+    p_frames.add_argument("--rows", type=int, default=4)
+    p_frames.set_defaults(func=cmd_frames)
+
+    p_set = sub.add_parser("settings", help="Open GTK4 settings window")
+    p_set.set_defaults(func=cmd_settings)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
