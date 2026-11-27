@@ -1,24 +1,41 @@
 # agy-peek
 
-零常駐、純記憶體（閱後即焚）的桌面即時取景框工具，讓 AI 助理一眼看到你的遊戲畫面、動態 Bug 或外文對話，也能單獨當輕量截圖／錄影工具使用。
+Zero-daemon, RAM-only (**burn-after-read**) live viewfinder tool for AI coding assistants on **Linux KDE Plasma 6 (Wayland)**. Also works standalone as a lightweight screenshot/clip recorder.
 
-## 適用環境
-- **Linux KDE Plasma 6 (Wayland)**（如 Bazzite、Fedora KDE、Arch KDE、SteamOS 桌面模式）
-- 系統需求：`python3`、`gtk4` (`PyGObject`)、`pycairo`、`Pillow`、`ffmpeg`、`spectacle`
+> **Platform requirement**: Linux **KDE Plasma 6 on Wayland** (e.g., Bazzite, Fedora KDE, Arch KDE, SteamOS Desktop). Uses native `org.kde.KWin.ScreenShot2` for zero-popup, high-FPS area capture.
 
-## 特色與操作
-- **零常駐耗能**：平常 0% CPU / 0 MB RAM，按下快捷鍵才啟動，拍完／取消立刻退出。
-- **`Alt+P`（即時跟隨滑鼠取景框）**：
-  - 移動滑鼠：青色框即時跟隨（框線畫在擷取區域外側，成品無框線）。
-  - 滾輪上下：即時調整取景框大小並自動記住。
-  - **點一下左鍵**：瞬間拍照（走 `KWin.ScreenShot2`，零彈窗）。
-  - **按住左鍵不放**：紅框即時錄影（支援移動滑鼠追焦跟拍），放開即停。
-  - 右鍵 / `Esc`：取消。
-- **`Alt+Shift+O`（設定器視窗）**：調整預設框大小、儲存位置（預設 `/dev/shm/agy-peek` 純記憶體，可改存硬碟單用）、保留策略（閱後即焚／暫留 N 分鐘／永久保留）與錄影 FPS。
+## Highlights
+- **0% Idle Overhead**: No background daemon. Starts only when you press `Alt+P`, exits immediately after capture or cancel.
+- **RAM-only & Burn-after-Read**: Captures go to `/dev/shm/agy-peek` (never touches SSD). After your AI assistant reads the image/clip, it immediately wipes the capture.
+- **Live Cursor-Following Viewfinder (`Alt+P`)**:
+  - **Move mouse**: Transparent cyan frame follows your cursor in real time (border is drawn *outside* the capture box so outputs have zero frame artifacts).
+  - **Scroll wheel**: Resize the viewfinder on the fly (auto-saved).
+  - **Left-click**: Instant screenshot (~8 ms via `KWin.ScreenShot2`).
+  - **Hold left button (≥0.28s)**: Red `● REC` live recording (supports panning with your cursor to track moving bugs), release to finish H.264 clip.
+  - **Right-click / `Esc`**: Cancel.
+- **GTK4 Settings GUI (`Alt+Shift+O`)**: Configure default frame size, storage folder (RAM `/dev/shm/agy-peek` or custom disk folder for standalone use), retention mode (`burn_after_read` / TTL / keep), and recording FPS.
 
-## 安裝
+## Requirements
+- KDE Plasma 6 (Wayland)
+- `python3`, `gtk4` (`PyGObject`), `pycairo`, `Pillow`, `ffmpeg`, `spectacle`
+
+## Quick Install
 ```bash
+git clone https://github.com/exefncs2/agy-peek.git
+cd agy-peek
 chmod +x install.sh
 ./install.sh
 ```
-安裝完成後會自動建立 `~/.local/bin/agy-peek`、KDE 全域快捷鍵與 `~/.gemini/config/skills/desktop-peek/SKILL.md`。
+This links `~/.local/bin/agy-peek` & `agy-peek-settings`, registers KDE global shortcuts (`Alt+P`, `Alt+Shift+P`, `Alt+Shift+O`), and installs `SKILL.md` to `~/.gemini/config/skills/desktop-peek/SKILL.md`.
+
+---
+
+## 繁體中文簡介
+
+零常駐、純記憶體（閱後即焚）的桌面即時取景框工具，專為 **Linux KDE Plasma 6 (Wayland)** 設計，讓 AI 助理一眼看到你的遊戲畫面、動態 Bug 或外文對話，也能在設定器切換存檔路徑單獨當輕量截圖／錄影工具使用。
+
+- **`Alt+P`**：跳出跟隨滑鼠的透明取景框 → **滾輪**調大小、**點一下左鍵**拍照、**按住左鍵**錄影（可移動追焦）、**右鍵 / `Esc`** 取消。
+- **`Alt+Shift+O`**：開啟 GTK4 設定器視窗，調整框大小、儲存位置（預設純記憶體 `/dev/shm/agy-peek`，可改存硬碟單用）、保留策略與 FPS。
+
+## License
+MIT
