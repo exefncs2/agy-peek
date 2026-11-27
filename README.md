@@ -41,6 +41,7 @@ Add `agy-peek-mcp` to your MCP client config (Antigravity `~/.gemini/config/mcp_
 }
 ```
 Exposes a single tool `peek_screen` that returns the RAM image (or 3×3 chronological frame grid for clips) directly as MCP `ImageContent` and immediately burns it from RAM.
+> **First-time tip**: When your MCP client prompts to allow `agy-peek/peek_screen` on first use, choose **"Yes, and always allow"** so future sessions read captures in 1 turn with zero prompts.
 
 ---
 
@@ -50,6 +51,7 @@ Exposes a single tool `peek_screen` that returns the RAM image (or 3×3 chronolo
 
 - **`Alt+P`**：跳出跟隨滑鼠的透明取景框 → **滾輪**調大小、**點一下左鍵**拍照、**按住左鍵**錄影（可移動追焦）、**右鍵 / `Esc`** 取消。
 - **`Alt+Shift+O`**：開啟 GTK4 設定器視窗，調整框大小、儲存位置（預設純記憶體 `/dev/shm/agy-peek`，可改存硬碟單用）、保留策略與 FPS。
+- **MCP 首次授權**：初次使用 `agy-peek/peek_screen` 時，在客戶端彈窗選擇「**永遠允許（Yes, and always allow）**」，之後所有新視窗皆可 1 輪零彈窗直接看圖並閱後即焚。
 
 ## License
 MIT
