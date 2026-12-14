@@ -55,3 +55,7 @@ Exposes a single tool `peek_screen` that returns the RAM image (or 3×3 chronolo
 
 ## License
 MIT
+
+## Disclaimer（免責聲明）
+
+本專案依「現況（AS IS）」提供，不附帶任何明示或默示之擔保（包括但不限於適售性、特定用途適用性或無侵權保證）。任何因檢視、編譯、測試或使用本專案所導致之直接、間接、附帶或資料遺失等損害，作者概不承擔任何法律或賠償責任。
